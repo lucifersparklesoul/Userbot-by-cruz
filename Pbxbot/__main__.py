@@ -3,19 +3,11 @@ import os
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from pyrogram import idle
 
-from Pbxbot import __version__
-from Pbxbot.core import (
-    Config,
-    GachaBotsSetup,
-    TemplateSetup,
-    UserSetup,
-    db,
-    Pbxbot,
-)
-from Pbxbot.functions.tools import initialize_git
-from Pbxbot.functions.utility import BList, Flood, TGraph
+# Python 3.14 no longer creates a current loop for MainThread on demand.
+# Create it before importing pyrogram/pyroaddon, as pyroaddon imports it eagerly.
+loop = asyncio.new_event_loop()
+asyncio.set_event_loop(loop)
 
 
 class HealthCheckHandler(BaseHTTPRequestHandler):
@@ -32,12 +24,24 @@ class HealthCheckHandler(BaseHTTPRequestHandler):
         pass
 
 
-def start_health_server():
-    """Bind Render's HTTP port before Telegram startup can block."""
-    port = int(os.getenv("PORT", "10000"))
-    server = ThreadingHTTPServer(("0.0.0.0", port), HealthCheckHandler)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    print(f"Health server listening on 0.0.0.0:{port}", flush=True)
+port = int(os.getenv("PORT", "10000"))
+health_server = ThreadingHTTPServer(("0.0.0.0", port), HealthCheckHandler)
+threading.Thread(target=health_server.serve_forever, daemon=True).start()
+print(f"Health server listening on 0.0.0.0:{port}", flush=True)
+
+from pyrogram import idle
+
+from Pbxbot import __version__
+from Pbxbot.core import (
+    Config,
+    GachaBotsSetup,
+    TemplateSetup,
+    UserSetup,
+    db,
+    Pbxbot,
+)
+from Pbxbot.functions.tools import initialize_git
+from Pbxbot.functions.utility import BList, Flood, TGraph
 
 
 async def main():
@@ -55,5 +59,9 @@ async def main():
 
 
 if __name__ == "__main__":
-    start_health_server()
-    asyncio.run(main())
+    try:
+        loop.run_until_complete(main())
+    finally:
+        health_server.shutdown()
+        loop.close()
+        asyncio.set_event_loop(None)
