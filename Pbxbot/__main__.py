@@ -58,10 +58,42 @@ async def main():
     await idle()
 
 
+async def shutdown():
+    """Stop Telegram clients and cancel background tasks before closing the loop."""
+    clients = [*Pbxbot.users, Pbxbot.bot]
+    for client in clients:
+        try:
+            if client.is_connected:
+                await client.stop()
+        except Exception as error:
+            print(f"Error stopping Telegram client: {error}", flush=True)
+
+    try:
+        db.client.close()
+    except Exception as error:
+        print(f"Error closing database client: {error}", flush=True)
+
+    current = asyncio.current_task(loop=loop)
+    pending = [
+        task
+        for task in asyncio.all_tasks(loop)
+        if task is not current and not task.done()
+    ]
+    for task in pending:
+        task.cancel()
+    if pending:
+        await asyncio.gather(*pending, return_exceptions=True)
+
+
 if __name__ == "__main__":
     try:
         loop.run_until_complete(main())
     finally:
-        health_server.shutdown()
-        loop.close()
-        asyncio.set_event_loop(None)
+        try:
+            loop.run_until_complete(shutdown())
+            loop.run_until_complete(loop.shutdown_asyncgens())
+        finally:
+            health_server.shutdown()
+            health_server.server_close()
+            loop.close()
+            asyncio.set_event_loop(None)
