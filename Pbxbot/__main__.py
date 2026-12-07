@@ -4,8 +4,8 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
-# Python 3.14 no longer creates a current loop for MainThread on demand.
-# Create it before importing pyrogram/pyroaddon, as pyroaddon imports it eagerly.
+# Install an event loop before importing Pyrogram/pyroaddon. Python 3.11 is
+# pinned in .python-version; explicit setup also keeps plugin imports reliable.
 loop = asyncio.new_event_loop()
 asyncio.set_event_loop(loop)
 
@@ -24,10 +24,12 @@ class HealthCheckHandler(BaseHTTPRequestHandler):
         pass
 
 
-port = int(os.getenv("PORT", "10000"))
-health_server = ThreadingHTTPServer(("0.0.0.0", port), HealthCheckHandler)
-threading.Thread(target=health_server.serve_forever, daemon=True).start()
-print(f"Health server listening on 0.0.0.0:{port}", flush=True)
+health_server = None
+if os.getenv("PBXBOT_HEALTH_SERVER_EXTERNAL") != "1":
+    port = int(os.getenv("PORT", "10000"))
+    health_server = ThreadingHTTPServer(("0.0.0.0", port), HealthCheckHandler)
+    threading.Thread(target=health_server.serve_forever, daemon=True).start()
+    print(f"Health server listening on 0.0.0.0:{port}", flush=True)
 
 from pyrogram import idle
 
@@ -59,7 +61,6 @@ async def main():
 
 
 async def shutdown():
-    """Stop Telegram clients and cancel background tasks before closing the loop."""
     clients = [*Pbxbot.users, Pbxbot.bot]
     for client in clients:
         try:
@@ -74,11 +75,7 @@ async def shutdown():
         print(f"Error closing database client: {error}", flush=True)
 
     current = asyncio.current_task(loop=loop)
-    pending = [
-        task
-        for task in asyncio.all_tasks(loop)
-        if task is not current and not task.done()
-    ]
+    pending = [task for task in asyncio.all_tasks(loop) if task is not current and not task.done()]
     for task in pending:
         task.cancel()
     if pending:
@@ -93,7 +90,8 @@ if __name__ == "__main__":
             loop.run_until_complete(shutdown())
             loop.run_until_complete(loop.shutdown_asyncgens())
         finally:
-            health_server.shutdown()
-            health_server.server_close()
+            if health_server is not None:
+                health_server.shutdown()
+                health_server.server_close()
             loop.close()
             asyncio.set_event_loop(None)
