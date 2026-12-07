@@ -1,3 +1,8 @@
+import asyncio
+import os
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
 from pyrogram import idle
 
 from Pbxbot import __version__
@@ -11,11 +16,6 @@ from Pbxbot.core import (
 )
 from Pbxbot.functions.tools import initialize_git
 from Pbxbot.functions.utility import BList, Flood, TGraph
-
-import asyncio
-import os
-import threading
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
 class HealthCheckHandler(BaseHTTPRequestHandler):
@@ -33,14 +33,11 @@ class HealthCheckHandler(BaseHTTPRequestHandler):
 
 
 def start_health_server():
-    """Bind Render's required HTTP port when running as a web service."""
-    port = os.getenv("PORT")
-    if not port:
-        return
-
-    server = ThreadingHTTPServer(("0.0.0.0", int(port)), HealthCheckHandler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
+    """Bind Render's HTTP port before Telegram startup can block."""
+    port = int(os.getenv("PORT", "10000"))
+    server = ThreadingHTTPServer(("0.0.0.0", port), HealthCheckHandler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    print(f"Health server listening on 0.0.0.0:{port}", flush=True)
 
 
 async def main():
