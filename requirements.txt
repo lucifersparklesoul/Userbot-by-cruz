@@ -11,6 +11,7 @@ glitch_this
 googlesearch-python
 googletrans @ git+https://gitlab.com/badmunda98/py-googletrans
 heroku3
+six>=1.16.0
 httpx
 lottie
 lyricsgenius

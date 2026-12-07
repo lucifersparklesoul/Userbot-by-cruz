@@ -13,6 +13,35 @@ from Pbxbot.functions.tools import initialize_git
 from Pbxbot.functions.utility import BList, Flood, TGraph
 
 import asyncio
+import os
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+
+class HealthCheckHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path not in ("/", "/health"):
+            self.send_error(404)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.end_headers()
+        self.wfile.write(b"ok\n")
+
+    def log_message(self, format, *args):
+        pass
+
+
+def start_health_server():
+    """Bind Render's required HTTP port when running as a web service."""
+    port = os.getenv("PORT")
+    if not port:
+        return
+
+    server = ThreadingHTTPServer(("0.0.0.0", int(port)), HealthCheckHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
 
 async def main():
     await Pbxbot.startup()
@@ -27,14 +56,7 @@ async def main():
     await Pbxbot.start_message(__version__)
     await idle()
 
-if __name__ == "__main__":
-    import sys
 
-    if sys.version_info >= (3, 7):
-        loop = asyncio.get_event_loop()
-        try:
-            loop.run_until_complete(main())
-        finally:
-            loop.close()
-    else:
-        asyncio.run(main())
+if __name__ == "__main__":
+    start_health_server()
+    asyncio.run(main())

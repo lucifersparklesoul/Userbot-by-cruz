@@ -1,0 +1,24 @@
+services:
+  - type: web
+    name: PbxBot
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: python3 -m Pbxbot
+    healthCheckPath: /health
+    autoDeploy: false
+    envVars:
+      - key: API_HASH
+        sync: false
+      - key: API_ID
+        sync: false
+      - key: BOT_TOKEN
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: HANDLERS
+        value: ". ! ?"
+      - key: LOGGER_ID
+        sync: false
+      - key: OWNER_ID
+        sync: false
