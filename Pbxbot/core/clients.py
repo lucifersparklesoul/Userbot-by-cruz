@@ -57,20 +57,14 @@ class PbxClient(Client):
                 LOGS.error(f"{i + 1}: {e}")
 
     async def start_bot(self) -> None:
-        # Do not let Render restart the process and repeatedly re-authorize the
-        # bot. Telegram's FloodWait is mandatory; wait once in-process instead.
-        while True:
-            try:
-                await self.bot.start()
-                break
-            except FloodWait as error:
-                wait_seconds = max(int(error.value), 0) + 2
-                LOGS.error(
-                    "Telegram is rate-limiting bot authorization. Keeping the "
-                    f"process alive and retrying in {wait_seconds} seconds. "
-                    "Do not restart this service during the wait."
-                )
-                await asyncio.sleep(wait_seconds)
+        try:
+            await self.bot.start()
+        except FloodWait as error:
+            LOGS.error(
+                f"Telegram bot authorization was rate-limited for {error.value} seconds."
+            )
+            raise
+
         me = await self.bot.get_me()
         LOGS.info(
             f"{Symbols.arrow_right * 2} Started PbxBot Client: '{me.username}' {Symbols.arrow_left * 2}"
