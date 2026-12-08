@@ -7,7 +7,6 @@ from pathlib import Path
 
 import pyroaddon  # pylint: disable=unused-import
 from pyrogram import Client
-from pyrogram.errors import FloodWait
 from pyrogram.enums import ParseMode
 from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 
@@ -57,20 +56,9 @@ class PbxClient(Client):
                 LOGS.error(f"{i + 1}: {e}")
 
     async def start_bot(self) -> None:
-        # Do not let Render restart the process and repeatedly re-authorize the
-        # bot. Telegram's FloodWait is mandatory; wait once in-process instead.
-        while True:
-            try:
-                await self.bot.start()
-                break
-            except FloodWait as error:
-                wait_seconds = max(int(error.value), 0) + 2
-                LOGS.error(
-                    "Telegram is rate-limiting bot authorization. Keeping the "
-                    f"process alive and retrying in {wait_seconds} seconds. "
-                    "Do not restart this service during the wait."
-                )
-                await asyncio.sleep(wait_seconds)
+        # Do not retry authorization after FloodWait; restarting/retrying can
+        # extend Telegram's rate limit. Let the error fail startup visibly.
+        await self.bot.start()
         me = await self.bot.get_me()
         LOGS.info(
             f"{Symbols.arrow_right * 2} Started PbxBot Client: '{me.username}' {Symbols.arrow_left * 2}"
@@ -92,7 +80,14 @@ class PbxClient(Client):
                 continue
             module = importlib.util.module_from_spec(spec)
             sys.modules[name] = module
-            spec.loader.exec_module(module)
+            try:
+                spec.loader.exec_module(module)
+            except Exception as error:
+                # A broken optional plugin should not prevent the remaining
+                # plugins and the bot from starting.
+                sys.modules.pop(name, None)
+                LOGS.exception(f"Unable to load plugin {path}: {error}")
+                continue
             count += 1
         LOGS.info(f"{Symbols.bullet * 3} Loaded User Plugin: '{count}' {Symbols.bullet * 3}")
 
