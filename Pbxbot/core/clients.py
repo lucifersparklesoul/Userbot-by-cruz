@@ -92,7 +92,14 @@ class PbxClient(Client):
                 continue
             module = importlib.util.module_from_spec(spec)
             sys.modules[name] = module
-            spec.loader.exec_module(module)
+            try:
+                spec.loader.exec_module(module)
+            except Exception as error:
+                # A broken optional plugin should not prevent the remaining
+                # plugins and the bot from starting.
+                sys.modules.pop(name, None)
+                LOGS.exception(f"Unable to load plugin {path}: {error}")
+                continue
             count += 1
         LOGS.info(f"{Symbols.bullet * 3} Loaded User Plugin: '{count}' {Symbols.bullet * 3}")
 
