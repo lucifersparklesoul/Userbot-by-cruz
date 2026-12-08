@@ -25,7 +25,10 @@ from Pbxbot.functions.scraping import is_valid_url
 from . import Config, HelpMenu, Symbols, db, handler, Pbxbot, on_message
 
 
-imdb = Cinemagoer()
+try:
+    imdb = Cinemagoer("http")
+except Exception:
+    imdb = None
 mov_titles = [
     "localized title",
     "canonical title",
@@ -402,6 +405,8 @@ async def movieSearch(_, message: Message):
 
     query = await Pbxbot.input(message)
     Pbx = await Pbxbot.edit(message, "Searching...")
+    if imdb is None:
+        return await Pbxbot.error(Pbx, "IMDb service is unavailable in this deployment.")
     try:
         movieObj: Movie.Movie = imdb.search_movie(query)[0]
         movieId = movieObj.movieID
