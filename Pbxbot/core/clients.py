@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pyroaddon  # pylint: disable=unused-import
 from pyrogram import Client
+from pyrogram.errors import FloodWait
 from pyrogram.enums import ParseMode
 from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 
@@ -56,9 +57,19 @@ class PbxClient(Client):
                 LOGS.error(f"{i + 1}: {e}")
 
     async def start_bot(self) -> None:
-        # Do not retry authorization after FloodWait; restarting/retrying can
-        # extend Telegram's rate limit. Let the error fail startup visibly.
-        await self.bot.start()
+        try:
+            await self.bot.start()
+        except FloodWait as error:
+            # Keep Render from restarting the process and repeatedly hitting
+            # Telegram's authorization limit. Wait once, then retry once.
+            wait_seconds = max(int(error.value), 0) + 2
+            LOGS.error(
+                "Telegram is rate-limiting bot authorization. Keeping the "
+                f"process alive for {wait_seconds} seconds before one retry."
+            )
+            await asyncio.sleep(wait_seconds)
+            await self.bot.start()
+
         me = await self.bot.get_me()
         LOGS.info(
             f"{Symbols.arrow_right * 2} Started PbxBot Client: '{me.username}' {Symbols.arrow_left * 2}"
