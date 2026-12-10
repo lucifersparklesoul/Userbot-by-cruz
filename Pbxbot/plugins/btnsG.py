@@ -2,13 +2,13 @@
 
 from math import ceil
 
-from pyrogram.types import InlineKeyboardButton, InlineQueryResultPhoto, InlineKeyboardMarkup
+from pyrogram import Client, filters
+from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup, InlineQueryResultPhoto
 
 from Pbxbot.core import ENV, Symbols, db, Config
 from Pbxbot.functions.templates import help_template
-
-from pyrogram import Client, filters
 from Pbxbot.core.clients import Pbxbot
+
 bot = Pbxbot.bot
 
 
@@ -43,26 +43,22 @@ async def gen_inline_help_buttons(page: int, plugins: list) -> tuple[list, int]:
     for pair in pairs[page]:
         btn_pair = []
         for i, plugin in enumerate(pair):
-            if i % 2 == 0:
-                btn_pair.append(
-                    InlineKeyboardButton(f"{emoji} {plugin}", f"help_menu:{page}:{plugin}")
-                )
-            else:
-                btn_pair.append(
-                    InlineKeyboardButton(f"{plugin} {emoji}", f"help_menu:{page}:{plugin}")
-                )
+            label = f"{emoji} {plugin}" if i % 2 == 0 else f"{plugin} {emoji}"
+            btn_pair.append(
+                InlineKeyboardButton(label, callback_data=f"help_menu:{page}:{plugin}")
+            )
         buttons.append(btn_pair)
 
     buttons.append(
         [
             InlineKeyboardButton(
-                Symbols.previous, f"help_page:{(max_pages - 1) if page == 0 else (page - 1)}",
+                Symbols.previous,
+                callback_data=f"help_page:{(max_pages - 1) if page == 0 else (page - 1)}",
             ),
+            InlineKeyboardButton(Symbols.close, callback_data="help_data:c"),
             InlineKeyboardButton(
-                Symbols.close, "help_data:c"
-            ),
-            InlineKeyboardButton(
-                Symbols.next, f"help_page:{0 if page == (max_pages - 1) else (page + 1)}",
+                Symbols.next,
+                callback_data=f"help_page:{0 if page == (max_pages - 1) else (page + 1)}",
             ),
         ]
     )
@@ -82,20 +78,16 @@ async def gen_bot_help_buttons() -> list[list[InlineKeyboardButton]]:
     for pair in pairs:
         btn_pair = []
         for i, plugin in enumerate(pair):
-            if i % 2 == 0:
-                btn_pair.append(
-                    InlineKeyboardButton(f"{emoji} {plugin}", f"bot_help_menu:{plugin}")
-                )
-            else:
-                btn_pair.append(
-                    InlineKeyboardButton(f"{plugin} {emoji}", f"bot_help_menu:{plugin}")
-                )
+            label = f"{emoji} {plugin}" if i % 2 == 0 else f"{plugin} {emoji}"
+            btn_pair.append(
+                InlineKeyboardButton(label, callback_data=f"bot_help_menu:{plugin}")
+            )
         buttons.append(btn_pair)
 
     buttons.append(
         [
-            InlineKeyboardButton("📱", "help_data:start"),
-            InlineKeyboardButton(Symbols.close, "help_data:botclose"),
+            InlineKeyboardButton("📱", callback_data="help_data:start"),
+            InlineKeyboardButton(Symbols.close, callback_data="help_data:botclose"),
         ]
     )
 
@@ -105,21 +97,20 @@ async def gen_bot_help_buttons() -> list[list[InlineKeyboardButton]]:
 def start_button() -> list[list[InlineKeyboardButton]]:
     return [
         [
-            InlineKeyboardButton("📝 ʜᴇʟᴘ 📝", "help_data:bothelp"),
-            InlineKeyboardButton("🗡️ sᴏᴜʀᴄᴇ 🗡️", "help_data:source"),
-            ],
-        [
-            InlineKeyboardButton("📌 DEPLOY 📌", url="https://t.me/PBX_CHAT"),
+            InlineKeyboardButton("📝 ʜᴇʟᴘ 📝", callback_data="help_data:bothelp"),
+            InlineKeyboardButton("🗡️ sᴏᴜʀᴄᴇ 🗡️", callback_data="help_data:source"),
         ],
-        [
-        InlineKeyboardButton("🕊️⃝‌ᴘʙx ❤️ᥫ᭡፝֟፝֟" ,  url="https://t.me/PBX_CHAT"),
+        [InlineKeyboardButton("📌 DEPLOY 📌", url="https://t.me/PBX_CHAT")],
+        [InlineKeyboardButton("🕊️⃝‌ᴘʙx ❤️ᥫ᭡፝֟፝֟", url="https://t.me/PBX_CHAT")],
     ]
-    ]
+
 
 @bot.on_inline_query(filters.regex("help_menu"))
 async def inline_help(client: Client, inline_query):
     buttons, _ = await gen_inline_help_buttons(0, sorted(Config.CMD_MENU.keys()))
-    help_text = await help_template("Owner Name", (len(Config.CMD_MENU), len(Config.BOT_CMD_MENU)), (0, 1))
+    help_text = await help_template(
+        "Owner Name", (len(Config.CMD_MENU), len(Config.BOT_CMD_MENU)), (0, 1)
+    )
     results = [
         InlineQueryResultPhoto(
             id="help_menu",
