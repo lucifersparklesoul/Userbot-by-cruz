@@ -1,3 +1,6 @@
+import asyncio
+import re
+
 from pyrogram import Client, filters
 from pyrogram.errors import SessionPasswordNeeded
 from pyrogram.types import (
@@ -13,6 +16,41 @@ from ..btnsK import session_keyboard
 from . import START_MSG, BotHelp, Config, Symbols, db, Pbxbot
 
 
+# Keep pending prompts on the same asyncio loop as Pyrogram's dispatcher. The
+# pyroaddon ask/listen helper can create futures on a different loop under
+# Python 3.11, causing "future belongs to a different loop" during login.
+_pending_replies: dict[tuple[int, int], asyncio.Future] = {}
+
+
+@Pbxbot.bot.on_message(filters.private & filters.incoming & filters.text, group=-1)
+async def _resolve_prompt(_, message: Message):
+    if not message.from_user or not message.text:
+        return
+    key = (message.chat.id, message.from_user.id)
+    future = _pending_replies.get(key)
+    if future is not None and not future.done():
+        future.set_result(message)
+        message.stop_propagation()
+
+
+async def _ask_for_text(client: Client, chat_id: int, user_id: int, prompt: str, timeout: int) -> Message:
+    key = (chat_id, user_id)
+    if key in _pending_replies:
+        raise RuntimeError("Another session prompt is already waiting for your response.")
+
+    loop = asyncio.get_running_loop()
+    future = loop.create_future()
+    _pending_replies[key] = future
+    try:
+        await client.send_message(chat_id, prompt)
+        return await asyncio.wait_for(future, timeout=timeout)
+    finally:
+        if _pending_replies.get(key) is future:
+            _pending_replies.pop(key, None)
+        if not future.done():
+            future.cancel()
+
+
 @Pbxbot.bot.on_message(
     filters.command("session") & Config.AUTH_USERS & filters.private
 )
@@ -22,107 +60,114 @@ async def session_menu(_, message: Message):
         reply_markup=session_keyboard(),
     )
 
-# New command to add session string manually
+
 @Pbxbot.bot.on_message(filters.command("add") & Config.AUTH_USERS & filters.private)
 async def add_session(_, message: Message):
-    parts = message.text.split(" ", 1)
-    if len(parts) < 2 or not parts[1]:
+    parts = (message.text or "").split(maxsplit=1)
+    if len(parts) < 2 or not parts[1].strip():
         return await message.reply_text("**Error!** Please provide a valid session string.")
-    
-    session_string = parts[1]
+
+    session_string = parts[1].strip()
+    client = Client(
+        name="Pbxbot 2.0 manual session",
+        session_string=session_string,
+        api_id=Config.API_ID,
+        api_hash=Config.API_HASH,
+        in_memory=True,
+    )
+    connected = False
     try:
-        client = Client(
-            name="Pbxbot 2.0",
-            session_string=session_string,
-            api_id=Config.API_ID,
-            api_hash=Config.API_HASH,
-            in_memory=True,
-        )
         await client.connect()
+        connected = True
         user_id = (await client.get_me()).id
         await db.update_session(user_id, session_string)
-        await client.disconnect()
-        await message.reply_text(
-            "**𝖲𝗎𝖼𝖼𝖾𝗌𝗌!** 𝖲𝖾𝗌𝗌𝗂𝗈𝗇 𝗌𝗍𝗋𝗂𝗇𝗀 𝖺𝖽𝖽𝖾𝖽 𝗍𝗈 𝖽𝖺𝗍𝖺𝖻𝖺𝗌𝖾. 𝖸𝗈𝗎 𝖼𝖺𝗇 𝗇𝗈𝗐 𝗎𝗌𝖾 Pbxbot 2.0 𝗈𝗇 𝗍𝗁𝗂𝗌 𝖺𝖼𝖼𝗈𝗎𝗇𝗍 𝖺𝖿𝗍𝖾𝗋 𝗋𝖾𝗌𝗍𝖺𝗋𝗍𝗂𝗇𝗀 𝗍𝗁𝖾 𝖻𝗈𝗍.\n\n**𝖭𝖮𝖳𝖤:** 𝖥𝗈𝗋 𝗌𝖾𝖼𝗎𝗋𝗂𝗍𝗒 𝗉𝗎𝗋𝗉𝗈𝗌𝖾𝗌 𝗇𝗈𝖻𝗈𝖽𝗒 𝗐𝗂𝗅𝗅 𝗁𝖺𝗏𝖾 𝗍𝗁𝖾 𝖺𝖼𝖼𝖾𝗌𝗌 𝗍𝗈 𝗒𝗈𝗎𝗋 𝗌𝖾𝗌𝗌𝗂𝗈𝗇 𝗌𝗍𝗋𝗂𝗇𝗀. 𝖭𝗈𝗍 𝖾𝗏𝖾𝗇 𝗒𝗈𝗎 𝗈𝗋 𝗍𝗁𝖾 𝖻𝗈𝗍."
-        )
-    except Exception as e:
-        await message.reply_text(f"**Error!** {e}")
+        await message.reply_text("**Success!** Session string added to the database.")
+    except Exception as error:
+        await message.reply_text(f"**Error!** {error}")
+    finally:
+        if connected:
+            await client.disconnect()
 
-# add new genrate session string drict bot
+
 @Pbxbot.bot.on_message(filters.regex(r"ᴀᴅᴅ ɴᴇᴡ sᴇssɪᴏɴ 👑") & Config.AUTH_USERS & filters.private)
-async def new_session(_, message: Message):
+async def new_session(client: Client, message: Message):
+    user_id = message.from_user.id
+    chat_id = message.chat.id
     await message.reply_text(
-        "**𝖮𝗄𝖺𝗒!** 𝖫𝖾𝗍'𝗌 𝗌𝖾𝗍𝗎𝗉 𝖺 𝗇𝖾𝗐 𝗌𝖾𝗌𝗌𝗂𝗈𝗇",
+        "**Okay!** Let's set up a new session. Send /cancel at any prompt to stop.",
         reply_markup=ReplyKeyboardRemove(),
     )
 
-    phone_number = await Pbxbot.bot.ask(
-        message.chat.id,
-        "**1.** 𝖤𝗇𝗍𝖾𝗋 𝗒𝗈𝗎𝗋 𝗍𝖾𝗅𝖾𝗀𝗋𝖺𝗆 𝖺𝖼𝖼𝗈𝗎𝗇𝗍 𝗉𝗁𝗈𝗇𝖾 𝗇𝗎𝗆𝖻𝖾𝗋 𝗍𝗈 𝖺𝖽𝖽 𝗍𝗁𝖾 𝗌𝖾𝗌𝗌𝗂𝗈𝗇: \n\n__𝖲𝖾𝗇𝖽 /cancel 𝗍𝗈 𝖼𝖺𝗇𝖼𝖾𝗅 𝗍𝗁𝖾 𝗈𝗉𝖾𝗋𝖺𝗍𝗂𝗈𝗇.__",
-        filters=filters.text,
-        timeout=120,
+    user_client = Client(
+        name=f"Pbxbot session setup {user_id}",
+        api_id=Config.API_ID,
+        api_hash=Config.API_HASH,
+        in_memory=True,
     )
-
-    if phone_number.text == "/cancel":
-        return await message.reply_text("**𝖢𝖺𝗇𝖼𝖾𝗅𝗅𝖾𝖽!**")
-    elif not phone_number.text.startswith("+") and not phone_number.text[1:].isdigit():
-        return await message.reply_text(
-            "**𝖤𝗋𝗋𝗈𝗋!** 𝖯𝗁𝗈𝗇𝖾 𝗇𝗎𝗆𝖻𝖾𝗋 𝗆𝗎𝗌𝗍 𝖻𝖾 𝗂𝗇 𝖽𝗂𝗀𝗂𝗍𝗌 𝖺𝗇𝖽 𝗌𝗁𝗈𝗎𝗅𝖽 𝖼𝗈𝗇𝗍𝖺𝗂𝗇 𝖼𝗈𝗎𝗇𝗍𝗋𝗒 𝖼𝗈𝖽𝖾."
-        )
-
+    connected = False
     try:
-        client = Client(
-            name="Pbxbot 2.0",
-            api_id=Config.API_ID,
-            api_hash=Config.API_HASH,
-            in_memory=True,
+        phone_message = await _ask_for_text(
+            client,
+            chat_id,
+            user_id,
+            "**1.** Enter your phone number in international format (for example, `+1234567890`).",
+            timeout=120,
         )
-        await client.connect()
+        phone_number = (phone_message.text or "").strip()
+        if phone_number == "/cancel":
+            return await message.reply_text("**Cancelled.**")
+        if not re.fullmatch(r"\+[1-9]\d{6,14}", phone_number):
+            return await message.reply_text(
+                "**Invalid phone number.** Include `+` and the country code, then try `/session` again."
+            )
 
-        code = await client.send_code(phone_number.text)
-        ask_otp = await Pbxbot.bot.ask(
-            message.chat.id,
-            "**2.** 𝖤𝗇𝗍𝖾𝗋 𝗍𝗁𝖾 𝖮𝖳𝖯 𝗌𝖾𝗇𝗍 𝗍𝗈 𝗒𝗈𝗎𝗋 𝗍𝖾𝗅𝖾𝗀𝗋𝖺𝗆 𝖺𝖼𝖼𝗈𝗎𝗇𝗍 𝖻𝗒 𝗌𝖾𝗉𝖺𝗋𝖺𝗍𝗂𝗇𝗀 𝖾𝗏𝖾𝗋𝗒 𝗇𝗎𝗆𝖻𝖾𝗋 𝗐𝗂𝗍𝗁 𝖺 𝗌𝗉𝖺𝖼𝖾. \n\n**𝖤𝗑𝖺𝗆𝗉𝗅𝖾:** `2 4 1 7 4`\n\n__𝖲𝖾𝗇𝖽 /cancel 𝗍𝗈 𝖼𝖺𝗇𝖼𝖾𝗅 𝗍𝗁𝖾 𝗈𝗉𝖾𝗋𝖺𝗍𝗂𝗈𝗇.__",
-            filters=filters.text,
+        await user_client.connect()
+        connected = True
+        sent_code = await user_client.send_code(phone_number)
+        otp_message = await _ask_for_text(
+            client,
+            chat_id,
+            user_id,
+            "**2.** Enter the Telegram login code you received. You may send /cancel to stop.",
             timeout=300,
         )
-        if ask_otp.text == "/cancel":
-            return await message.reply_text("**𝖢𝖺𝗇𝖼𝖾𝗅𝗅𝖾𝖽!**")
-        otp = ask_otp.text.replace(" ", "")
+        otp = (otp_message.text or "").strip()
+        if otp == "/cancel":
+            return await message.reply_text("**Cancelled.**")
 
         try:
-            await client.sign_in(phone_number.text, code.phone_code_hash, otp)
+            await user_client.sign_in(phone_number, sent_code.phone_code_hash, otp.replace(" ", ""))
         except SessionPasswordNeeded:
-            two_step_pass = await Pbxbot.bot.ask(
-                message.chat.id,
-                "**3.** 𝖤𝗇𝗍𝖾𝗋 𝗒𝗈𝗎𝗋 𝗍𝗐𝗈 𝗌𝗍𝖾𝗉 𝗏𝖾𝗋𝗂𝖿𝗂𝖼𝖺𝗍𝗂𝗈𝗇 𝗉𝖺𝗌𝗌𝗐𝗈𝗋𝖽: \n\n__𝖲𝖾𝗇𝖽 /cancel 𝗍𝗈 𝖼𝖺𝗇𝖼𝖾𝗅 𝗍𝗁𝖾 𝗈𝗉𝖾𝗋𝖺𝗍𝗂𝗈𝗇.__",
-                filters=filters.text,
+            password_message = await _ask_for_text(
+                client,
+                chat_id,
+                user_id,
+                "**3.** Enter your Telegram two-step verification password, or send /cancel.",
                 timeout=120,
             )
-            if two_step_pass.text == "/cancel":
-                return await message.reply_text("**𝖢𝖺𝗇𝖼𝖾𝗅𝗅𝖾𝖽!**")
-            await client.check_password(two_step_pass.text)
+            password = (password_message.text or "").strip()
+            if password == "/cancel":
+                return await message.reply_text("**Cancelled.**")
+            await user_client.check_password(password)
 
-        session_string = await client.export_session_string()
+        session_string = await user_client.export_session_string()
+        account_id = (await user_client.get_me()).id
+        await db.update_session(account_id, session_string)
         await message.reply_text(
-            f"**𝖲𝗎𝖼𝖼𝖾𝗌𝗌!** 𝖸𝗈𝗎𝗋 𝗌𝖾𝗌𝗌𝗂𝗈𝗇 𝗌𝗍𝗋𝗂𝗇𝗀 𝗂𝗌 𝗀𝖾𝗇𝖾𝗋𝖺𝗍𝖾𝖽. 𝖠𝖽𝖽𝗂𝗇𝗀 𝗂𝗍 𝗍𝗈 𝖽𝖺𝗍𝖺𝖻𝖺𝗌𝖾..."
+            "**Success!** Your session was generated and added to the database. Restart the bot to activate it."
         )
-        user_id = (await client.get_me()).id
-        await db.update_session(user_id, session_string)
-        await client.disconnect()
-        await message.reply_text(
-            "**𝖲𝗎𝖼𝖼𝖾𝗌𝗌!** 𝖲𝖾𝗌𝗌𝗂𝗈𝗇 𝗌𝗍𝗋𝗂𝗇𝗀 𝖺𝖽𝖽𝖾𝖽 𝗍𝗈 𝖽𝖺𝗍𝖺𝖻𝖺𝗌𝖾. 𝖸𝗈𝗎 𝖼𝖺𝗇 𝗇𝗈𝗐 𝗎𝗌𝖾 Pbxbot 2.0 𝗈𝗇 𝗍𝗁𝗂𝗌 𝖺𝖼𝖼𝗈𝗎𝗇𝗍 𝖺𝖿𝗍𝖾𝗋 𝗋𝖾𝗌𝗍𝖺𝗋𝗍𝗂𝗇𝗀 𝗍𝗁𝖾 𝖻𝗈𝗍.\n\n**𝖭𝖮𝖳𝖤:** 𝖥𝗈𝗋 𝗌𝖾𝖼𝗎𝗋𝗂𝗍𝗒 𝗉𝗎𝗋𝗉𝗈𝗌𝖾𝗌 𝗇𝗈𝖻𝗈𝖽𝗒 𝗐𝗂𝗅𝗅 𝗁𝖺𝗏𝖾 𝗍𝗁𝖾 𝖺𝖼𝖼𝖾𝗌𝗌 𝗍𝗈 𝗒𝗈𝗎𝗋 𝗌𝖾𝗌𝗌𝗂𝗈𝗇 𝗌𝗍𝗋𝗂𝗇𝗀. 𝖭𝗈𝗍 𝖾𝗏𝖾𝗇 𝗒𝗈𝗎 𝗈𝗋 𝗍𝗁𝖾 𝖻𝗈𝗍."
-        )
-    except TimeoutError:
-        await message.reply_text(
-            "**𝖳𝗂𝗆𝖾𝗈𝗎𝗍𝖤𝗋𝗋𝗈𝗋!** 𝖸𝗈𝗎 𝗍𝗈𝗈𝗄 𝗅𝗈𝗇𝗀𝖾𝗋 𝗍𝗁𝖺𝗇 𝖾𝗑𝖼𝗉𝖾𝖼𝗍𝖾𝖽 𝗍𝗈 𝖼𝗈𝗆𝗉𝗅𝖾𝗍𝖾 𝗍𝗁𝖾 𝗉𝗋𝗈𝖼𝖾𝗌𝗌. 𝖯𝗅𝖾𝖺𝗌𝖾 𝗍𝗋𝗒 𝖺𝗀𝖺𝗂𝗇."
-        )
-    except Exception as e:
-        await message.reply_text(f"**𝖤𝗋𝗋𝗈𝗋!** {e}")
+    except asyncio.TimeoutError:
+        await message.reply_text("**Timed out.** Start `/session` again when you're ready.")
+    except Exception as error:
+        await message.reply_text(f"**Login failed:** {error}")
+    finally:
+        if connected:
+            await user_client.disconnect()
+
 
 @Pbxbot.bot.on_message(filters.regex(r"ᴍᴀɴᴜᴀʟ sᴇssɪᴏɴ 🥳") & Config.AUTH_USERS & filters.private)
 async def session_add(_, message: Message):
-    await message.reply_text("/add {ᴘᴀsᴛᴇ ʏᴏᴜʀ ᴘʙx 2.0 ᴘʏ sᴇssɪᴏɴ} ✓ ❤️")  
+    await message.reply_text("Send `/add` followed by your Pyrogram session string.")
 
 
 @Pbxbot.bot.on_message(
@@ -131,27 +176,21 @@ async def session_add(_, message: Message):
 async def delete_session(_, message: Message):
     all_sessions = await db.get_all_sessions()
     if not all_sessions:
-        return await message.reply_text("𝖭𝗈 𝗌𝖾𝗌𝗌𝗂𝗈𝗇𝗌 𝖿𝗈𝗎𝗇𝖽 𝗂𝗇 𝖽𝖺𝗍𝖺𝖻𝖺𝗌𝖾.")
+        return await message.reply_text("No sessions found in the database.")
 
-    collection = []
-    for i in all_sessions:
-        collection.append((i["user_id"], f"rm_session:{i['user_id']}"))
-
+    collection = [(item["user_id"], f"rm_session:{item['user_id']}") for item in all_sessions]
     buttons = gen_inline_keyboard(collection, 2)
     buttons.append([InlineKeyboardButton("Cancel ❌", "auth_close")])
-
     await message.reply_text(
-        "**𝖢𝗁𝗈𝗈𝗌𝖾 𝖺 𝗌𝖾𝗌𝗌𝗂𝗈𝗇 𝗍𝗈 𝖽𝖾𝗅𝖾𝗍𝖾:**",
+        "**Choose a session to delete:**",
         reply_markup=InlineKeyboardMarkup(buttons),
     )
 
 
 @Pbxbot.bot.on_callback_query(filters.regex(r"rm_session"))
 async def rm_session_cb(client: Client, cb: CallbackQuery):
-    collection = []
     user_id = int(cb.data.split(":")[1])
     all_sessions = await db.get_all_sessions()
-
     if not all_sessions:
         return await cb.message.delete()
 
@@ -159,49 +198,44 @@ async def rm_session_cb(client: Client, cb: CallbackQuery):
         owner = await client.get_users(Config.OWNER_ID)
         owner_id = owner.id
         owner_name = owner.first_name
-    except:
+    except Exception:
         owner_id = Config.OWNER_ID
-        owner_name = "𝖮𝗐𝗇𝖾𝗋"
+        owner_name = "Owner"
     if cb.from_user.id not in [user_id, owner_id]:
         return await cb.answer(
-            f"𝖠𝖼𝖼𝖾𝗌𝗌 𝗋𝖾𝗌𝗍𝗋𝗂𝖼𝗍𝖾𝖽 𝗍𝗈 𝖺𝗇𝗈𝗍𝗁𝖾𝗋 𝗎𝗌𝖾𝗋𝗌. Only {owner_name} and session client can delete this session!",
+            f"Access restricted. Only {owner_name} and the session owner can delete this session!",
             show_alert=True,
         )
 
     await db.rm_session(user_id)
-    await cb.answer("**𝖲𝗎𝖼𝖼𝖾𝗌𝗌!** 𝖲𝖾𝗌𝗌𝗂𝗈𝗇 𝖽𝖾𝗅𝖾𝗍𝖾𝖽 𝖿𝗋𝗈𝗆 𝖽𝖺𝗍𝖺𝖻𝖺𝗌𝖾. \n__Restart the bot to apply changes.__", show_alert=True)
+    await cb.answer("Session deleted from the database. Restart the bot to apply changes.", show_alert=True)
 
-    for i in all_sessions:
-        collection.append((i["user_id"], f"rm_session:{i['user_id']}"))
-
+    remaining_sessions = await db.get_all_sessions()
+    if not remaining_sessions:
+        return await cb.message.delete()
+    collection = [(item["user_id"], f"rm_session:{item['user_id']}") for item in remaining_sessions]
     buttons = gen_inline_keyboard(collection, 2)
     buttons.append([InlineKeyboardButton("Cancel ❌", "auth_close")])
-
     await cb.message.edit_reply_markup(InlineKeyboardMarkup(buttons))
 
 
-@Pbxbot.bot.on_message(filters.regex(r"ʟɪsᴛ 🪧") & Config.AUTH_USERS & filters.private)
+@Pbxbot.bot.on_message(filters.regex(r"ʟɪsᴛ 🪧") & filters.private & Config.AUTH_USERS)
 async def list_sessions(_, message: Message):
     all_sessions = await db.get_all_sessions()
     if not all_sessions:
-        return await message.reply_text("𝖭𝗈 𝗌𝖾𝗌𝗌𝗂𝗈𝗇𝗌 𝖿𝗈𝗎𝗇𝖽 𝗂𝗇 𝖽𝖺𝗍𝖺𝖻𝖺𝗌𝖾.")
+        return await message.reply_text("No sessions found in the database.")
 
-    text = f"**{Symbols.cross_mark} 𝖫𝗂𝗌𝗍 𝗈𝖿 𝗌𝖾𝗌𝗌𝗂𝗈𝗇𝗌:**\n\n"
-    for i, session in enumerate(all_sessions):
-        text += f"[{'0' if i <= 9 else ''}{i+1}] {Symbols.bullet} **𝖴𝗌𝖾𝗋 𝖨𝖣:** `{session['user_id']}`\n"
-
+    text = f"**{Symbols.cross_mark} Session list:**\n\n"
+    for index, session in enumerate(all_sessions, start=1):
+        text += f"[{index:02}] {Symbols.bullet} **User ID:** `{session['user_id']}`\n"
     await message.reply_text(text)
 
 
 @Pbxbot.bot.on_message(filters.regex(r"ʜᴏᴍᴇ 📲") & filters.private & Config.AUTH_USERS)
 async def go_home(_, message: Message):
-    await message.reply_text(
-        "**Home 🏠**",
-        reply_markup=ReplyKeyboardRemove(),
-    )
+    await message.reply_text("**Home 🏠**", reply_markup=ReplyKeyboardRemove())
     await message.reply_text(
         START_MSG.format(message.from_user.mention),
-        disable_web_page_preview=True,
         reply_markup=InlineKeyboardMarkup(start_button()),
     )
 
