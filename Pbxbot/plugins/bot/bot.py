@@ -16,7 +16,6 @@ async def start_pm(_, message: Message):
 
     await message.reply_text(
         START_MSG.format(message.from_user.mention),
-        disable_web_page_preview=True,
         reply_markup=InlineKeyboardMarkup(btns),
     )
 
@@ -27,7 +26,6 @@ async def help_pm(_, message: Message):
 
     await message.reply_text(
         HELP_MSG,
-        disable_web_page_preview=True,
         reply_markup=InlineKeyboardMarkup(btns),
     )
 
